@@ -4,9 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothLeScanner;
-import android.bluetooth.ScanCallback;
-import android.bluetooth.ScanResult;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -40,7 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 
-public final class MainActivity extends Activity implements Elm327Session.Listener {
+public final class MainActivity extends Activity implements Elm327Session.Listener, BleElm327Session.Listener {
     private static final int REQUEST_BT = 41;
     private static final int CREATE_JSON = 42;
     private static final int OPEN_JSON = 43;
@@ -542,6 +542,10 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     }
 
     private abstract static class SimpleItemSelectedListener implements android.widget.AdapterView.OnItemSelectedListener {
+        @Override public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int position, long id) {
+            onItemSelected(position);
+        }
         @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        abstract void onItemSelected(int position);
     }
 }

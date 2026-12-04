@@ -165,5 +165,11 @@ final class ProfileStore {
         return fresh;
     }
 
-    static String exportText(EngineProfile profile) { return toJson(profile).toString(2); }
+    static String exportText(EngineProfile profile) {
+        try {
+            return toJson(profile).toString(2);
+        } catch (JSONException ignored) {
+            return "";
+        }
+    }
 }
