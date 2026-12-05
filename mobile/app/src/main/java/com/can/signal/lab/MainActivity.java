@@ -10,16 +10,22 @@ import android.bluetooth.le.ScanResult;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
@@ -44,6 +50,15 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private static final int REQUEST_BT = 41;
     private static final int CREATE_JSON = 42;
     private static final int OPEN_JSON = 43;
+    private static final int BG = Color.rgb(246, 248, 247);
+    private static final int SURFACE = Color.WHITE;
+    private static final int SURFACE_ALT = Color.rgb(232, 242, 239);
+    private static final int INK = Color.rgb(20, 36, 45);
+    private static final int MUTED = Color.rgb(92, 111, 116);
+    private static final int TEAL = Color.rgb(18, 126, 111);
+    private static final int TEAL_DARK = Color.rgb(8, 92, 79);
+    private static final int LINE = Color.rgb(214, 226, 222);
+    private static final int ERROR = Color.rgb(180, 65, 59);
 
     private final LinkedHashMap<String, FrameAccumulator> discovered = new LinkedHashMap<>();
     private final ArrayList<ProfileStore.EngineProfile> profiles = new ArrayList<>();
@@ -52,7 +67,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
 
     private ArrayAdapter<String> deviceAdapter;
     private ArrayAdapter<String> profileAdapter;
-    private ArrayAdapter<String> frameAdapter;
+    private FrameAdapter frameAdapter;
     private Spinner transportSpinner;
     private Spinner deviceSpinner;
     private Spinner profileSpinner;
@@ -64,11 +79,19 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private EditText meaningEdit;
     private EditText lengthEdit;
     private Button connectButton;
+    private Button collectTab;
+    private Button configTab;
+    private Button signalTab;
+    private LinearLayout collectPage;
+    private LinearLayout configPage;
+    private LinearLayout signalPage;
+    private TextView selectedFrameLabel;
     private Elm327Session session;
     private BleElm327Session bleSession;
     private BluetoothLeScanner bleScanner;
     private ScanCallback bleScanCallback;
     private boolean bleScanning;
+    private boolean frameRefreshScheduled;
     private String currentFrameId = "";
 
     @Override public void onCreate(Bundle state) {
@@ -80,112 +103,219 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     }
 
     private void buildUi() {
+        getWindow().setStatusBarColor(INK);
+        getWindow().setNavigationBarColor(INK);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(245, 242, 234));
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(12), dp(16), dp(24));
+        root.setPadding(dp(16), dp(14), dp(16), dp(32));
         scroll.addView(root);
 
-        TextView title = text("CAN Signal Lab Mobile", 24, Color.rgb(18, 33, 43));
+        LinearLayout hero = card(INK, 24);
+        hero.setPadding(dp(20), dp(20), dp(20), dp(20));
+        LinearLayout heroTop = row();
+        heroTop.setGravity(Gravity.CENTER_VERTICAL);
+        TextView mark = text("CAN", 12, Color.WHITE);
+        mark.setGravity(Gravity.CENTER);
+        mark.setTypeface(null, 1);
+        mark.setBackground(round(TEAL, 12));
+        heroTop.addView(mark, new LinearLayout.LayoutParams(dp(48), dp(32)));
+        LinearLayout heroCopy = new LinearLayout(this);
+        heroCopy.setOrientation(LinearLayout.VERTICAL);
+        heroCopy.setPadding(dp(12), 0, 0, 0);
+        TextView title = text("Signal Lab", 24, Color.WHITE);
         title.setTypeface(null, 1);
-        root.addView(title);
-        root.addView(text("手机蓝牙采集 · CAN ID 逆向 · 发动机配置清单", 13, Color.rgb(95, 107, 112)));
-        status = text("准备就绪。先在系统蓝牙设置中配对 ELM327。", 13, Color.rgb(30, 107, 97));
-        status.setPadding(0, dp(10), 0, dp(8));
-        root.addView(status);
+        heroCopy.addView(title);
+        heroCopy.addView(text("把实时 CAN 帧变成可验证的发动机知识", 13, Color.rgb(190, 210, 206)));
+        heroTop.addView(heroCopy, weight());
+        hero.addView(heroTop);
+        root.addView(hero, margins(-1, -2, 0, 0, 0, 14));
 
-        root.addView(section("连接 ELM327"));
+        LinearLayout statusCard = card(SURFACE, 18);
+        statusCard.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout statusRow = row();
+        TextView statusDot = text("●", 12, TEAL);
+        statusDot.setPadding(0, 0, dp(8), 0);
+        statusRow.addView(statusDot);
+        status = text("准备就绪。先在系统蓝牙设置中配对 ELM327。", 13, INK);
+        statusRow.addView(status, weight());
+        statusCard.addView(statusRow);
+        root.addView(statusCard, margins(-1, -2, 0, 0, 0, 16));
+
+        LinearLayout nav = row();
+        nav.setPadding(dp(4), dp(4), dp(4), dp(4));
+        nav.setBackground(round(SURFACE_ALT, 16));
+        collectTab = segmentButton("采集", true);
+        configTab = segmentButton("配置", false);
+        signalTab = segmentButton("信号", false);
+        collectTab.setOnClickListener(v -> showPage(0));
+        configTab.setOnClickListener(v -> showPage(1));
+        signalTab.setOnClickListener(v -> showPage(2));
+        nav.addView(collectTab, weight());
+        nav.addView(configTab, weight());
+        nav.addView(signalTab, weight());
+        root.addView(nav, margins(-1, -2, 0, 0, 0, 16));
+
+        collectPage = new LinearLayout(this);
+        collectPage.setOrientation(LinearLayout.VERTICAL);
+        configPage = new LinearLayout(this);
+        configPage.setOrientation(LinearLayout.VERTICAL);
+        signalPage = new LinearLayout(this);
+        signalPage.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout connection = card(SURFACE, 20);
+        connection.setPadding(dp(16), dp(16), dp(16), dp(16));
+        connection.addView(eyebrow("连接"));
+        connection.addView(text("选择一个适配器开始监听", 19, INK), margins(-1, -2, 0, 0, 0, 4));
+        connection.addView(text("只读模式不会向车辆发送诊断指令。", 12, MUTED), margins(-1, -2, 0, 0, 0, 14));
+
         transportSpinner = new Spinner(this);
+        transportSpinner.setBackground(fieldBackground());
         ArrayAdapter<String> transportAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"经典蓝牙 SPP（已配对）", "BLE UART（扫描）"});
+                new String[]{"经典蓝牙 SPP · 已配对", "BLE UART · 扫描"});
         transportSpinner.setAdapter(transportAdapter);
+        transportSpinner.setContentDescription("连接方式");
         transportSpinner.setOnItemSelectedListener(new SimpleItemSelectedListener() {
             @Override public void onItemSelected(int position) {
                 stopBleScan();
                 if (deviceSpinner != null) refreshDevices();
             }
         });
-        root.addView(transportSpinner, full());
+        connection.addView(fieldBlock("连接方式", transportSpinner), margins(-1, -2, 0, 0, 0, 10));
+
         deviceSpinner = new Spinner(this);
+        deviceSpinner.setBackground(fieldBackground());
         deviceAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<>());
         deviceSpinner.setAdapter(deviceAdapter);
-        root.addView(deviceSpinner, full());
+        deviceSpinner.setContentDescription("蓝牙设备");
+        connection.addView(fieldBlock("设备", deviceSpinner), margins(-1, -2, 0, 0, 0, 12));
+
         LinearLayout connectionButtons = row();
-        Button refresh = button("刷新已配对设备");
+        Button refresh = button("刷新设备", false);
         refresh.setOnClickListener(v -> refreshDevices());
-        Button settings = button("蓝牙设置");
+        Button settings = button("打开蓝牙设置", false);
         settings.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
-        connectButton = button("开始只听");
+        connectionButtons.addView(refresh, weightWith(8));
+        connectionButtons.addView(settings, weightWith(8));
+        connection.addView(connectionButtons, margins(-1, -2, 0, 0, 0, 10));
+        connectButton = button("开始监听", true);
         connectButton.setOnClickListener(v -> toggleConnection());
-        connectionButtons.addView(refresh, weight());
-        connectionButtons.addView(settings, weight());
-        connectionButtons.addView(connectButton, weight());
-        root.addView(connectionButtons);
-        root.addView(text("经典蓝牙需要先配对，BLE 模式会扫描 FFF0、FFE0、Nordic UART 等常见 UART 设备。廉价适配器名称可能显示为空。", 12, Color.rgb(95, 107, 112)));
+        connection.addView(connectButton, margins(-1, -2, 0, 0, 0, 10));
+        connection.addView(text("经典蓝牙需要先配对。BLE 会扫描 FFF0、 FFE0 和 Nordic UART 等常见服务。", 12, MUTED));
+        collectPage.addView(connection, margins(-1, -2, 0, 0, 0, 14));
 
-        root.addView(section("发动机配置文件"));
-        profileSpinner = new Spinner(this);
-        profileAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<>());
-        profileSpinner.setAdapter(profileAdapter);
-        profileSpinner.setOnItemSelectedListener(new SimpleItemSelectedListener() {
-            @Override public void onItemSelected(int position) { showProfile(position); }
-        });
-        root.addView(profileSpinner, full());
-        LinearLayout profileButtons = row();
-        Button newProfile = button("新建发动机");
-        newProfile.setOnClickListener(v -> newProfileDialog());
-        Button export = button("导出 JSON");
-        export.setOnClickListener(v -> exportProfile());
-        Button importButton = button("导入 JSON");
-        importButton.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE), OPEN_JSON));
-        profileButtons.addView(newProfile, weight());
-        profileButtons.addView(export, weight());
-        profileButtons.addView(importButton, weight());
-        root.addView(profileButtons);
-
-        root.addView(section("实时 CAN 帧"));
+        LinearLayout framesCard = card(SURFACE, 20);
+        framesCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        framesCard.addView(eyebrow("实时数据"));
+        LinearLayout frameHeading = row();
+        frameHeading.setGravity(Gravity.CENTER_VERTICAL);
+        frameHeading.addView(text("收到的 CAN 帧", 19, INK), weight());
+        TextView liveBadge = text("LIVE", 11, TEAL_DARK);
+        liveBadge.setGravity(Gravity.CENTER);
+        liveBadge.setTypeface(null, 1);
+        liveBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
+        liveBadge.setBackground(round(SURFACE_ALT, 12));
+        frameHeading.addView(liveBadge);
+        framesCard.addView(frameHeading, margins(-1, -2, 0, 0, 0, 4));
+        framesCard.addView(text("点击一行查看报文含义并记录信号算法。", 12, MUTED), margins(-1, -2, 0, 0, 0, 12));
         frameList = new ListView(this);
-        frameAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+        frameList.setDivider(null);
+        frameList.setSelector(android.R.color.transparent);
+        frameList.setVerticalScrollBarEnabled(false);
+        frameList.setPadding(0, dp(2), 0, 0);
+        frameAdapter = new FrameAdapter();
         frameList.setAdapter(frameAdapter);
         frameList.setOnItemClickListener((parent, view, position, id) -> {
             if (position < discovered.size()) {
                 currentFrameId = new ArrayList<>(discovered.keySet()).get(position);
                 renderFrame();
+                showPage(2);
             }
         });
-        root.addView(frameList, new LinearLayout.LayoutParams(-1, dp(250)));
-        frameStats = text("尚未收到帧。", 12, Color.rgb(95, 107, 112));
-        root.addView(frameStats);
+        framesCard.addView(frameList, new LinearLayout.LayoutParams(-1, dp(286)));
+        frameStats = text("尚未收到帧。连接适配器后，实时数据会出现在这里。", 12, MUTED);
+        framesCard.addView(frameStats, margins(-1, -2, 0, dp(10), 0, 0));
+        collectPage.addView(framesCard, margins(-1, -2, 0, 0, 0, 14));
+        root.addView(collectPage);
 
-        root.addView(section("选中 CAN ID 的含义"));
-        LinearLayout frameEditor = new LinearLayout(this);
-        frameEditor.setOrientation(LinearLayout.VERTICAL);
-        busEdit = edit("总线，例如 HS-CAN", "HS-CAN");
-        meaningEdit = edit("报文含义，例如发动机转速广播", "");
-        lengthEdit = edit("长度", "8");
-        frameEditor.addView(busEdit, full());
-        frameEditor.addView(meaningEdit, full());
-        frameEditor.addView(lengthEdit, full());
-        root.addView(frameEditor);
+        LinearLayout profileCard = card(SURFACE, 20);
+        profileCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        profileCard.addView(eyebrow("配置库"));
+        profileCard.addView(text("发动机配置文件", 19, INK), margins(-1, -2, 0, 0, 0, 4));
+        profileCard.addView(text("保存已验证的 CAN ID 和信号算法，方便复用与导出。", 12, MUTED), margins(-1, -2, 0, 0, 0, 14));
+        profileSpinner = new Spinner(this);
+        profileSpinner.setBackground(fieldBackground());
+        profileAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<>());
+        profileSpinner.setAdapter(profileAdapter);
+        profileSpinner.setContentDescription("发动机配置文件");
+        profileSpinner.setOnItemSelectedListener(new SimpleItemSelectedListener() {
+            @Override public void onItemSelected(int position) { showProfile(position); }
+        });
+        profileCard.addView(fieldBlock("当前配置", profileSpinner), margins(-1, -2, 0, 0, 0, 12));
+        LinearLayout profileButtons = row();
+        Button newProfile = button("新建", true);
+        newProfile.setOnClickListener(v -> newProfileDialog());
+        Button export = button("导出 JSON", false);
+        export.setOnClickListener(v -> exportProfile());
+        Button importButton = button("导入 JSON", false);
+        importButton.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE), OPEN_JSON));
+        profileButtons.addView(newProfile, weightWith(8));
+        profileButtons.addView(export, weightWith(8));
+        profileButtons.addView(importButton, weightWith(8));
+        profileCard.addView(profileButtons);
+        configPage.addView(profileCard, margins(-1, -2, 0, 0, 0, 14));
+        TextView configHint = text("配置会保存在手机本地。导出 JSON 可用于备份或迁移。", 12, MUTED);
+        configHint.setPadding(dp(4), dp(4), dp(4), dp(4));
+        configPage.addView(configHint);
+        root.addView(configPage);
+
+        LinearLayout editorCard = card(SURFACE, 20);
+        editorCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        editorCard.addView(eyebrow("信号工作台"));
+        editorCard.addView(text("把一条报文记录成知识", 19, INK), margins(-1, -2, 0, 0, 0, 4));
+        editorCard.addView(text("先在采集页选中 CAN ID，再填写含义和验证过的字段。", 12, MUTED), margins(-1, -2, 0, 0, 0, 12));
+        selectedFrameLabel = text("尚未选择 CAN ID", 14, TEAL_DARK);
+        selectedFrameLabel.setTypeface(null, 1);
+        selectedFrameLabel.setPadding(dp(12), dp(10), dp(12), dp(10));
+        selectedFrameLabel.setBackground(round(SURFACE_ALT, 12));
+        editorCard.addView(selectedFrameLabel, margins(-1, -2, 0, 0, 0, 14));
+        busEdit = edit("例如 HS-CAN", "HS-CAN");
+        busEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        editorCard.addView(fieldBlock("总线", busEdit), margins(-1, -2, 0, 0, 0, 10));
+        meaningEdit = edit("例如 发动机转速广播", "");
+        meaningEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        editorCard.addView(fieldBlock("报文含义", meaningEdit), margins(-1, -2, 0, 0, 0, 10));
+        lengthEdit = edit("0–8", "8");
+        lengthEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        editorCard.addView(fieldBlock("数据长度（字节）", lengthEdit), margins(-1, -2, 0, 0, 0, 12));
         LinearLayout frameButtons = row();
-        Button saveFrame = button("保存 CAN ID");
+        Button saveFrame = button("保存报文", true);
         saveFrame.setOnClickListener(v -> saveCurrentFrame());
-        Button addSignal = button("添加信号算法");
+        Button addSignal = button("添加信号", false);
         addSignal.setOnClickListener(v -> signalDialog());
-        Button editSignal = button("编辑已有信号");
+        Button editSignal = button("编辑信号", false);
         editSignal.setOnClickListener(v -> chooseSignalDialog());
-        frameButtons.addView(saveFrame, weight());
-        frameButtons.addView(addSignal, weight());
-        frameButtons.addView(editSignal, weight());
-        root.addView(frameButtons);
-        signals = text("该 ID 还没有已保存的信号。把每次验证成功的字段逐条加入。", 13, Color.rgb(18, 33, 43));
-        signals.setPadding(0, dp(10), 0, dp(8));
-        root.addView(signals);
-        root.addView(text("保存的内容包含字节范围、端序、位宽、缩放、偏移、单位、枚举值和验证依据。配置文件会保存在手机本地。", 12, Color.rgb(95, 107, 112)));
+        frameButtons.addView(saveFrame, weightWith(8));
+        frameButtons.addView(addSignal, weightWith(8));
+        frameButtons.addView(editSignal, weightWith(8));
+        editorCard.addView(frameButtons, margins(-1, -2, 0, 0, 0, 14));
+        signals = text("该 ID 还没有已保存的信号。保存报文后，逐条添加验证过的字段。", 13, INK);
+        signals.setPadding(dp(12), dp(12), dp(12), dp(12));
+        signals.setBackground(round(BG, 12));
+        editorCard.addView(signals);
+        signalPage.addView(editorCard, margins(-1, -2, 0, 0, 0, 14));
+        TextView signalHint = text("记录内容包含字节范围、端序、位宽、缩放、偏移、单位、枚举值和验证依据。", 12, MUTED);
+        signalHint.setPadding(dp(4), dp(4), dp(4), dp(4));
+        signalPage.addView(signalHint);
+        root.addView(signalPage);
 
         setContentView(scroll);
         updateProfileAdapter();
+        showPage(0);
     }
 
     private void requestBluetoothPermission() {
@@ -294,7 +424,8 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
             if (bleSession != null) bleSession.stop();
             session = null;
             bleSession = null;
-            connectButton.setText("开始只听");
+            connectButton.setText("开始监听");
+            connectButton.setBackground(round(TEAL, 14));
             return;
         }
         if (devices.isEmpty() || deviceSpinner.getSelectedItemPosition() < 0) {
@@ -305,7 +436,8 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
             BluetoothDevice selected = devices.get(deviceSpinner.getSelectedItemPosition());
             if (isBleMode()) bleSession = new BleElm327Session(this, selected, this);
             else session = new Elm327Session(selected, this);
-            connectButton.setText("停止采集");
+            connectButton.setText("停止监听");
+            connectButton.setBackground(round(ERROR, 14));
             if (bleSession != null) bleSession.start();
             else session.start();
         } catch (SecurityException ex) { setStatus("缺少蓝牙权限。", true); }
@@ -317,28 +449,32 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
             accumulator = new FrameAccumulator(frame);
             discovered.put(frame.key(), accumulator);
         } else accumulator.add(frame);
-        refreshFrameRows();
         if (currentFrameId.isEmpty()) {
             currentFrameId = frame.id;
-            renderFrame();
+        }
+        if (!frameRefreshScheduled) {
+            frameRefreshScheduled = true;
+            mainHandler.postDelayed(() -> {
+                frameRefreshScheduled = false;
+                refreshFrameRows();
+            }, 120);
         }
     }
 
     @Override public void onStatus(String message) { setStatus(message, false); }
     @Override public void onError(String message) {
         setStatus(message, true);
-        connectButton.setText("开始只听");
+        connectButton.setText("开始监听");
+        connectButton.setBackground(round(TEAL, 14));
         session = null;
         bleSession = null;
     }
 
     private void refreshFrameRows() {
-        ArrayList<String> rows = new ArrayList<>();
-        for (FrameAccumulator item : discovered.values()) rows.add(item.label());
-        frameAdapter.clear();
-        frameAdapter.addAll(rows);
         frameAdapter.notifyDataSetChanged();
-        frameStats.setText("已发现 " + rows.size() + " 个 CAN ID。点击一行，把它加入当前发动机配置。");
+        frameStats.setText(discovered.isEmpty()
+                ? "尚未收到帧。连接适配器后，实时数据会出现在这里。"
+                : "已发现 " + discovered.size() + " 个 CAN ID。点击一行查看详情。");
         if (!currentFrameId.isEmpty()) renderFrame();
     }
 
@@ -347,6 +483,11 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         FrameAccumulator seen = discovered.get(currentFrameId);
         ProfileStore.EngineProfile profile = selectedProfile();
         ProfileStore.FrameDef frame = profile == null ? null : findFrame(profile, currentFrameId);
+        if (selectedFrameLabel != null) {
+            String sample = seen == null ? "等待样本" : seen.count + " 帧 · " + seen.last.hex();
+            selectedFrameLabel.setText("0x" + currentFrameId + "   ·   " + sample);
+        }
+        if (frameAdapter != null) frameAdapter.notifyDataSetChanged();
         busEdit.setText(frame == null ? "HS-CAN" : frame.bus);
         meaningEdit.setText(frame == null ? "" : frame.meaning);
         lengthEdit.setText(String.valueOf(frame == null && seen != null ? seen.last.data.length : frame == null ? 8 : frame.length));
@@ -365,7 +506,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private void saveCurrentFrame() {
         if (currentFrameId.isEmpty()) { toast("请先从实时帧列表选择一个 CAN ID"); return; }
         ProfileStore.EngineProfile profile = selectedProfile();
-        if (profile == null) return;
+        if (profile == null) { toast("请先在配置页新建发动机配置"); return; }
         ProfileStore.FrameDef frame = ProfileStore.findOrCreate(profile, currentFrameId);
         frame.bus = value(busEdit);
         frame.meaning = value(meaningEdit);
@@ -390,7 +531,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private void signalDialog(ProfileStore.SignalDef existing) {
         if (currentFrameId.isEmpty()) { toast("请先选择 CAN ID"); return; }
         ProfileStore.EngineProfile profile = selectedProfile();
-        if (profile == null) return;
+        if (profile == null) { toast("请先在配置页新建发动机配置"); return; }
         final ProfileStore.FrameDef frame = ProfileStore.findOrCreate(profile, currentFrameId);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -406,6 +547,18 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         EditText offset = edit("偏移 offset", "0");
         EditText evidence = edit("验证依据，例如 与诊断仪 2000 rpm 对齐", "");
         EditText enums = edit("枚举值，每行 raw=含义", "");
+        start.setInputType(InputType.TYPE_CLASS_NUMBER);
+        length.setInputType(InputType.TYPE_CLASS_NUMBER);
+        shift.setInputType(InputType.TYPE_CLASS_NUMBER);
+        width.setInputType(InputType.TYPE_CLASS_NUMBER);
+        scale.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        offset.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        evidence.setSingleLine(false);
+        evidence.setMinLines(2);
+        evidence.setGravity(Gravity.TOP);
+        enums.setSingleLine(false);
+        enums.setMinLines(2);
+        enums.setGravity(Gravity.TOP);
         CheckBox little = new CheckBox(this); little.setText("小端（Intel）"); little.setTextSize(13);
         CheckBox signed = new CheckBox(this); signed.setText("有符号补码"); signed.setTextSize(13);
         if (existing != null) {
@@ -418,9 +571,25 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
             for (String line : existing.enums) { if (enumText.length() > 0) enumText.append('\n'); enumText.append(line); }
             enums.setText(enumText.toString());
         }
-        for (EditText field : new EditText[]{name, meaning, unit, start, length, shift, width, scale, offset, evidence, enums}) box.addView(field, full());
-        box.addView(little); box.addView(signed);
-        new android.app.AlertDialog.Builder(this).setTitle(existing == null ? "保存一个已验证信号" : "编辑已验证信号").setView(box)
+        box.addView(text("基础信息", 13, TEAL_DARK), margins(-1, -2, 0, 0, 0, 6));
+        addDialogField(box, "信号名称", name, 52);
+        addDialogField(box, "数值含义", meaning, 52);
+        addDialogField(box, "单位（可选）", unit, 52);
+        box.addView(text("位域算法", 13, TEAL_DARK), margins(-1, -2, 0, 12, 0, 6));
+        addDialogField(box, "起始字节", start, 52);
+        addDialogField(box, "字节长度", length, 52);
+        addDialogField(box, "右移位数", shift, 52);
+        addDialogField(box, "位宽", width, 52);
+        addDialogField(box, "比例 scale", scale, 52);
+        addDialogField(box, "偏移 offset", offset, 52);
+        box.addView(little, new LinearLayout.LayoutParams(-1, dp(48)));
+        box.addView(signed, new LinearLayout.LayoutParams(-1, dp(48)));
+        box.addView(text("验证记录", 13, TEAL_DARK), margins(-1, -2, 0, 12, 0, 6));
+        addDialogField(box, "验证依据", evidence, 88);
+        addDialogField(box, "枚举值（每行 raw=含义）", enums, 88);
+        ScrollView dialogScroll = new ScrollView(this);
+        dialogScroll.addView(box);
+        new android.app.AlertDialog.Builder(this).setTitle(existing == null ? "保存一个已验证信号" : "编辑已验证信号").setView(dialogScroll)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (dialog, which) -> {
                     ProfileStore.SignalDef signal = new ProfileStore.SignalDef();
                     signal.name = value(name); signal.meaning = value(meaning); signal.unit = value(unit);
@@ -447,10 +616,11 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     }
 
     private void newProfileDialog() {
-        LinearLayout box = new LinearLayout(this); box.setPadding(dp(18), 0, dp(18), 0); box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout box = new LinearLayout(this); box.setPadding(dp(18), dp(4), dp(18), 0); box.setOrientation(LinearLayout.VERTICAL);
         EditText name = edit("发动机名称，例如 Mazda MZR 2.5", "");
         EditText build = edit("年款 / PCM / 变速箱", "");
-        box.addView(name, full()); box.addView(build, full());
+        addDialogField(box, "发动机名称", name, 52);
+        addDialogField(box, "年款 / PCM / 变速箱（可选）", build, 52);
         new android.app.AlertDialog.Builder(this).setTitle("新建发动机配置").setView(box).setNegativeButton("取消", null)
                 .setPositiveButton("创建", (d, w) -> {
                     if (value(name).isEmpty()) { toast("请填写发动机名称"); return; }
@@ -504,7 +674,11 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         return null;
     }
 
-    private void setStatus(String message, boolean error) { status.setText(message); status.setTextColor(error ? Color.rgb(170, 55, 42) : Color.rgb(30, 107, 97)); }
+    private void setStatus(String message, boolean error) {
+        if (status == null) return;
+        status.setText(message);
+        status.setTextColor(error ? ERROR : TEAL_DARK);
+    }
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
     private String deviceName(BluetoothDevice d) { try { return d.getName() == null ? "未命名 ELM327" : d.getName(); } catch (SecurityException ex) { return "蓝牙设备"; } }
     private String value(EditText field) { return field.getText().toString().trim(); }
@@ -512,19 +686,155 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private double doubleValue(EditText field, double fallback) { try { return Double.parseDouble(value(field)); } catch (Exception ex) { return fallback; } }
     private String safeFileName(String value) { return value.replaceAll("[^a-zA-Z0-9一-龥._-]+", "_"); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private TextView text(String value, int size, int color) { TextView t = new TextView(this); t.setText(value); t.setTextSize(size); t.setTextColor(color); t.setPadding(0, dp(4), 0, dp(4)); return t; }
-    private TextView section(String value) { TextView t = text(value, 16, Color.rgb(30, 107, 97)); t.setTypeface(null, 1); t.setPadding(0, dp(16), 0, dp(6)); return t; }
-    private EditText edit(String hint, String value) { EditText e = new EditText(this); e.setHint(hint); e.setText(value); e.setTextSize(14); e.setSingleLine(hint.indexOf("枚举") < 0 && hint.indexOf("依据") < 0); e.setPadding(dp(8), dp(4), dp(8), dp(4)); return e; }
-    private Button button(String label) { Button b = new Button(this); b.setText(label); b.setTextSize(12); b.setAllCaps(false); return b; }
-    private LinearLayout row() { LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL); return row; }
+    private TextView text(String value, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(value);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setFontFeatureSettings("kern");
+        t.setPadding(0, dp(3), 0, dp(3));
+        return t;
+    }
+    private TextView eyebrow(String value) {
+        TextView t = text(value.toUpperCase(Locale.ROOT), 11, TEAL_DARK);
+        t.setTypeface(null, 1);
+        t.setLetterSpacing(0.08f);
+        t.setPadding(0, 0, 0, dp(8));
+        return t;
+    }
+    private EditText edit(String hint, String value) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(value);
+        e.setTextSize(15);
+        e.setTextColor(INK);
+        e.setHintTextColor(MUTED);
+        e.setSingleLine(hint.indexOf("枚举") < 0 && hint.indexOf("依据") < 0);
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setBackground(fieldBackground());
+        return e;
+    }
+    private Button button(String label, boolean primary) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(13);
+        b.setAllCaps(false);
+        b.setTypeface(null, 1);
+        b.setMinHeight(dp(46));
+        b.setMinimumHeight(dp(46));
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setTextColor(primary ? Color.WHITE : INK);
+        b.setBackground(round(primary ? TEAL : SURFACE_ALT, 14));
+        b.setStateListAnimator(null);
+        return b;
+    }
+    private Button segmentButton(String label, boolean selected) {
+        Button b = button(label, false);
+        b.setTextColor(selected ? TEAL_DARK : MUTED);
+        b.setBackground(round(selected ? SURFACE : Color.TRANSPARENT, 12));
+        b.setMinHeight(dp(42));
+        b.setMinimumHeight(dp(42));
+        return b;
+    }
+    private LinearLayout row() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        return row;
+    }
+    private LinearLayout card(int color, int radius) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setBackground(round(color, radius));
+        return layout;
+    }
+    private LinearLayout fieldBlock(String label, View field) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        TextView caption = text(label, 12, MUTED);
+        caption.setTypeface(null, 1);
+        block.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        block.addView(field, new LinearLayout.LayoutParams(-1, dp(52)));
+        return block;
+    }
+    private void addDialogField(LinearLayout parent, String label, EditText field, int height) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        TextView caption = text(label, 12, MUTED);
+        caption.setTypeface(null, 1);
+        block.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        block.addView(field, new LinearLayout.LayoutParams(-1, dp(height)));
+        parent.addView(block, margins(-1, -2, 0, 0, 0, 8));
+    }
+    private GradientDrawable round(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+    private GradientDrawable fieldBackground() {
+        GradientDrawable drawable = round(BG, 12);
+        drawable.setStroke(dp(1), LINE);
+        return drawable;
+    }
+    private LinearLayout.LayoutParams margins(int width, int height, int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, height < 0 ? height : dp(height));
+        params.setMargins(dp(left), dp(top), dp(right), dp(bottom));
+        return params;
+    }
+    private LinearLayout.LayoutParams weight() { return weightWith(0); }
+    private LinearLayout.LayoutParams weightWith(int rightMargin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        params.setMargins(0, 0, dp(rightMargin), 0);
+        return params;
+    }
     private LinearLayout.LayoutParams full() { return new LinearLayout.LayoutParams(-1, -2); }
-    private LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, -2, 1); }
+    private void showPage(int page) {
+        if (collectPage == null) return;
+        collectPage.setVisibility(page == 0 ? View.VISIBLE : View.GONE);
+        configPage.setVisibility(page == 1 ? View.VISIBLE : View.GONE);
+        signalPage.setVisibility(page == 2 ? View.VISIBLE : View.GONE);
+        styleTab(collectTab, page == 0);
+        styleTab(configTab, page == 1);
+        styleTab(signalTab, page == 2);
+    }
+    private void styleTab(Button tab, boolean selected) {
+        if (tab == null) return;
+        tab.setTextColor(selected ? TEAL_DARK : MUTED);
+        tab.setBackground(round(selected ? SURFACE : Color.TRANSPARENT, 12));
+    }
 
     @Override protected void onDestroy() {
         stopBleScan();
+        mainHandler.removeCallbacksAndMessages(null);
         if (session != null) session.stop();
         if (bleSession != null) bleSession.stop();
         super.onDestroy();
+    }
+
+    private final class FrameAdapter extends BaseAdapter {
+        @Override public int getCount() { return discovered.size(); }
+        @Override public FrameAccumulator getItem(int position) { return new ArrayList<>(discovered.values()).get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public View getView(int position, View convertView, ViewGroup parent) {
+            FrameAccumulator item = getItem(position);
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+            row.setBackground(round(item.id.equalsIgnoreCase(currentFrameId) ? SURFACE_ALT : BG, 14));
+            TextView top = text("0x" + item.id, 16, INK);
+            top.setTypeface(null, 1);
+            row.addView(top);
+            TextView meta = text(item.count + " 帧   ·   " + item.frequency() + "   ·   " + item.last.data.length + " bytes", 12, MUTED);
+            row.addView(meta);
+            TextView payload = text(item.last.hex(), 12, TEAL_DARK);
+            payload.setTypeface(android.graphics.Typeface.MONOSPACE);
+            row.addView(payload);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.setMargins(0, 0, 0, dp(8));
+            row.setLayoutParams(params);
+            return row;
+        }
     }
 
     private static final class FrameAccumulator {
@@ -538,7 +848,8 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
             }
             last = frame; lastTime = frame.time; count++;
         }
-        String label() { return "0x" + id + " · " + count + "帧 · " + (period == 0 ? "—" : String.format(Locale.US, "%.1f Hz", 1000.0 / Math.max(1, period))) + " · " + last.hex(); }
+        String frequency() { return period == 0 ? "等待频率" : String.format(Locale.US, "%.1f Hz", 1000.0 / Math.max(1, period)); }
+        String label() { return "0x" + id + " · " + count + "帧 · " + frequency() + " · " + last.hex(); }
     }
 
     private abstract static class SimpleItemSelectedListener implements android.widget.AdapterView.OnItemSelectedListener {
