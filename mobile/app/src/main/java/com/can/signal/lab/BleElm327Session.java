@@ -13,7 +13,6 @@ import android.os.Looper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,11 +25,19 @@ final class BleElm327Session {
     }
 
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
-    private static final UUID[] SERVICES = {
-            UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb"),
-            UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb"),
-            UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
-    };
+    private static final UUID VLINKER_SERVICE = UUID.fromString("000018f0-0000-1000-8000-00805f9b34fb");
+    private static final UUID VLINKER_NOTIFY = UUID.fromString("00002af0-0000-1000-8000-00805f9b34fb");
+    private static final UUID VLINKER_WRITE = UUID.fromString("00002af1-0000-1000-8000-00805f9b34fb");
+    private static final UUID FFF0_SERVICE = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb");
+    private static final UUID FFF1_NOTIFY = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb");
+    private static final UUID FFF2_WRITE = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb");
+    private static final UUID FFE0_SERVICE = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb");
+    private static final UUID FFE1_SHARED = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb");
+    private static final UUID NUS_SERVICE = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+    private static final UUID NUS_WRITE = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
+    private static final UUID NUS_NOTIFY = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
+    private static final UUID IOS_VLINK_SERVICE = UUID.fromString("e7810a71-73ae-499d-8c15-faa9aef0c3f2");
+    private static final UUID IOS_VLINK_SHARED = UUID.fromString("bef8d6c9-9c21-4c9e-b632-bd58c1009f9f");
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private final Context context;
@@ -43,6 +50,7 @@ final class BleElm327Session {
     private BluetoothGattCharacteristic writeCharacteristic;
     private BluetoothGattCharacteristic notifyCharacteristic;
     private boolean writeInProgress;
+    private int discoveryAttempts;
 
     BleElm327Session(Context context, BluetoothDevice device, Listener listener) {
         this.context = context.getApplicationContext();
@@ -82,6 +90,7 @@ final class BleElm327Session {
                 return;
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                discoveryAttempts = 0;
                 publish("BLE 已连接，正在发现 UART 服务");
                 MAIN.postDelayed(() -> {
                     try { current.discoverServices(); } catch (SecurityException ex) { fail("没有 BLE 服务访问权限"); }
@@ -94,10 +103,19 @@ final class BleElm327Session {
         @Override public void onServicesDiscovered(BluetoothGatt current, int status) {
             if (!running.get()) return;
             if (status != BluetoothGatt.GATT_SUCCESS) { fail("BLE 服务发现失败：" + status); return; }
-            if (!selectCharacteristics(current)) {
-                fail("未找到兼容的 BLE UART 特征。已尝试 FFF0、FFE0 和 Nordic UART");
+            if (current.getServices().isEmpty() && discoveryAttempts++ < 2) {
+                publish("BLE 服务列表为空，正在重试服务发现…");
+                MAIN.postDelayed(() -> {
+                    try { current.discoverServices(); } catch (SecurityException ex) { fail("没有 BLE 服务访问权限"); }
+                }, 350);
                 return;
             }
+            if (!selectCharacteristics(current)) {
+                fail("未找到兼容的 BLE UART 特征。已尝试常见 UART 与 Vgate 服务，并按特征属性自动识别。已发现：" + describeServices(current));
+                return;
+            }
+            publish("已识别 BLE UART 特征：通知 " + shortUuid(notifyCharacteristic.getUuid())
+                    + "，写入 " + shortUuid(writeCharacteristic.getUuid()));
             try {
                 if (!current.setCharacteristicNotification(notifyCharacteristic, true)) {
                     fail("BLE 通知订阅失败");
@@ -105,7 +123,10 @@ final class BleElm327Session {
                 }
                 BluetoothGattDescriptor descriptor = notifyCharacteristic.getDescriptor(CCCD);
                 if (descriptor == null) { fail("BLE 通知特征缺少 CCCD"); return; }
-                descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                boolean indication = (notifyCharacteristic.getProperties() & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+                        && (notifyCharacteristic.getProperties() & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0;
+                descriptor.setValue(indication ? BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                        : BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                 if (!current.writeDescriptor(descriptor)) { fail("BLE CCCD 写入失败"); return; }
                 publish("BLE UART 已就绪，初始化 ELM327 只听模式");
             } catch (SecurityException ex) { fail("没有 BLE 特征写入权限"); }
@@ -126,16 +147,25 @@ final class BleElm327Session {
         @Override public void onCharacteristicChanged(BluetoothGatt current, BluetoothGattCharacteristic characteristic) {
             consume(characteristic.getValue());
         }
+
+        @Override public void onCharacteristicChanged(BluetoothGatt current, BluetoothGattCharacteristic characteristic, byte[] value) {
+            consume(value);
+        }
     };
 
     private boolean selectCharacteristics(BluetoothGatt current) {
-        for (UUID serviceId : SERVICES) {
-            android.bluetooth.BluetoothGattService service = current.getService(serviceId);
-            if (service == null) continue;
+        if (bindKnown(current, VLINKER_SERVICE, VLINKER_NOTIFY, VLINKER_WRITE)) return true;
+        if (bindKnown(current, FFF0_SERVICE, FFF1_NOTIFY, FFF2_WRITE)) return true;
+        if (bindKnown(current, FFE0_SERVICE, FFE1_SHARED, FFE1_SHARED)) return true;
+        if (bindKnown(current, NUS_SERVICE, NUS_NOTIFY, NUS_WRITE)) return true;
+        if (bindKnown(current, IOS_VLINK_SERVICE, IOS_VLINK_SHARED, IOS_VLINK_SHARED)) return true;
+
+        // Some clones use a vendor-specific service UUID. If the service exposes
+        // the normal UART properties, bind it as a last-resort fallback.
+        for (android.bluetooth.BluetoothGattService service : current.getServices()) {
             BluetoothGattCharacteristic write = null;
             BluetoothGattCharacteristic notify = null;
-            List<BluetoothGattCharacteristic> characteristics = service.getCharacteristics();
-            for (BluetoothGattCharacteristic item : characteristics) {
+            for (BluetoothGattCharacteristic item : service.getCharacteristics()) {
                 int properties = item.getProperties();
                 if (notify == null && (properties & (BluetoothGattCharacteristic.PROPERTY_NOTIFY | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0) notify = item;
                 if (write == null && (properties & (BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0) write = item;
@@ -146,7 +176,72 @@ final class BleElm327Session {
                 return true;
             }
         }
+        // A few adapters expose the TX and RX characteristics in separate
+        // vendor services. Keep a final cross-service fallback for them.
+        BluetoothGattCharacteristic crossServiceWrite = null;
+        BluetoothGattCharacteristic crossServiceNotify = null;
+        for (android.bluetooth.BluetoothGattService service : current.getServices()) {
+            for (BluetoothGattCharacteristic item : service.getCharacteristics()) {
+                int properties = item.getProperties();
+                if (crossServiceNotify == null && (properties & (BluetoothGattCharacteristic.PROPERTY_NOTIFY
+                        | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0) crossServiceNotify = item;
+                if (crossServiceWrite == null && (properties & (BluetoothGattCharacteristic.PROPERTY_WRITE
+                        | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0) crossServiceWrite = item;
+            }
+        }
+        if (crossServiceWrite != null && crossServiceNotify != null) {
+            writeCharacteristic = crossServiceWrite;
+            notifyCharacteristic = crossServiceNotify;
+            return true;
+        }
         return false;
+    }
+
+    private boolean bindKnown(BluetoothGatt current, UUID serviceId, UUID notifyId, UUID writeId) {
+        android.bluetooth.BluetoothGattService service = current.getService(serviceId);
+        if (service == null) return false;
+        BluetoothGattCharacteristic notify = service.getCharacteristic(notifyId);
+        BluetoothGattCharacteristic write = service.getCharacteristic(writeId);
+        if (notify == null || write == null) return false;
+        int notifyProperties = notify.getProperties();
+        int writeProperties = write.getProperties();
+        if ((notifyProperties & (BluetoothGattCharacteristic.PROPERTY_NOTIFY | BluetoothGattCharacteristic.PROPERTY_INDICATE)) == 0) return false;
+        if ((writeProperties & (BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) == 0) return false;
+        writeCharacteristic = write;
+        notifyCharacteristic = notify;
+        return true;
+    }
+
+    private String describeServices(BluetoothGatt current) {
+        StringBuilder out = new StringBuilder();
+        int serviceCount = 0;
+        for (android.bluetooth.BluetoothGattService service : current.getServices()) {
+            if (serviceCount++ > 0) out.append(" | ");
+            out.append(shortUuid(service.getUuid())).append(':');
+            int characteristicCount = 0;
+            for (BluetoothGattCharacteristic item : service.getCharacteristics()) {
+                if (characteristicCount++ > 0) out.append(',');
+                out.append(shortUuid(item.getUuid())).append('(').append(propertyFlags(item.getProperties())).append(')');
+                if (characteristicCount >= 6) { out.append("…"); break; }
+            }
+            if (serviceCount >= 6) { out.append(" …"); break; }
+        }
+        return out.length() == 0 ? "无 GATT 服务" : out.toString();
+    }
+
+    private String shortUuid(UUID uuid) {
+        String value = uuid.toString().toLowerCase(java.util.Locale.US);
+        String base = "-0000-1000-8000-00805f9b34fb";
+        return value.endsWith(base) ? value.substring(4, 8).toUpperCase(java.util.Locale.US) : value;
+    }
+
+    private String propertyFlags(int properties) {
+        StringBuilder out = new StringBuilder();
+        if ((properties & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) out.append('N');
+        if ((properties & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) out.append('I');
+        if ((properties & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) out.append('W');
+        if ((properties & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) out.append('w');
+        return out.length() == 0 ? "-" : out.toString();
     }
 
     private void enqueueInitialization() {

@@ -40,6 +40,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -75,9 +76,18 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private TextView status;
     private TextView frameStats;
     private TextView signals;
+    private TextView aiStatus;
+    private TextView aiResult;
+    private TextView aiLiveStatus;
+    private TextView aiLiveResult;
     private EditText busEdit;
     private EditText meaningEdit;
     private EditText lengthEdit;
+    private EditText aiBaseUrlEdit;
+    private EditText aiKeyEdit;
+    private EditText aiModelEdit;
+    private EditText aiExtraEdit;
+    private CheckBox aiEnabledCheck;
     private Button connectButton;
     private Button collectTab;
     private Button configTab;
@@ -93,10 +103,13 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private boolean bleScanning;
     private boolean frameRefreshScheduled;
     private String currentFrameId = "";
+    private AiConfig aiConfig;
+    private AiAnalyzer aiAnalyzer;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         profiles.addAll(ProfileStore.load(this));
+        aiConfig = AiConfig.load(this);
         buildUi();
         requestBluetoothPermission();
         refreshDevices();
@@ -205,7 +218,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         connectButton = button("开始监听", true);
         connectButton.setOnClickListener(v -> toggleConnection());
         connection.addView(connectButton, margins(-1, -2, 0, 0, 0, 10));
-        connection.addView(text("经典蓝牙需要先配对。BLE 会扫描 FFF0、 FFE0 和 Nordic UART 等常见服务。", 12, MUTED));
+        connection.addView(text("经典蓝牙需要先配对。BLE 会扫描常见 UART 服务，并尝试按写入/通知属性自动识别厂商自定义特征。", 12, MUTED));
         collectPage.addView(connection, margins(-1, -2, 0, 0, 0, 14));
 
         LinearLayout framesCard = card(SURFACE, 20);
@@ -231,7 +244,13 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         frameList.setAdapter(frameAdapter);
         frameList.setOnItemClickListener((parent, view, position, id) -> {
             if (position < discovered.size()) {
-                currentFrameId = new ArrayList<>(discovered.keySet()).get(position);
+                String nextFrameId = new ArrayList<>(discovered.keySet()).get(position);
+                if (!nextFrameId.equalsIgnoreCase(currentFrameId)) {
+                    cancelAiAnalyzer();
+                    if (aiLiveResult != null) aiLiveResult.setText("尚未生成该 ID 的分析结果。");
+                    if (aiResult != null) aiResult.setText("尚未生成该 ID 的分析结果。");
+                }
+                currentFrameId = nextFrameId;
                 renderFrame();
                 showPage(2);
             }
@@ -240,6 +259,30 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         frameStats = text("尚未收到帧。连接适配器后，实时数据会出现在这里。", 12, MUTED);
         framesCard.addView(frameStats, margins(-1, -2, 0, dp(10), 0, 0));
         collectPage.addView(framesCard, margins(-1, -2, 0, 0, 0, 14));
+
+        LinearLayout liveAiCard = card(SURFACE, 20);
+        liveAiCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        liveAiCard.addView(eyebrow("AI 实时跟踪"));
+        LinearLayout liveAiHeading = row();
+        liveAiHeading.addView(text("当前 ID 的只读分析", 19, INK), weight());
+        TextView candidate = text("未验证候选", 11, TEAL_DARK);
+        candidate.setTypeface(null, 1);
+        candidate.setPadding(dp(9), dp(5), dp(9), dp(5));
+        candidate.setBackground(round(SURFACE_ALT, 12));
+        liveAiHeading.addView(candidate);
+        liveAiCard.addView(liveAiHeading, margins(-1, -2, 0, 0, 0, 4));
+        liveAiCard.addView(text("只发送当前选中 CAN ID 的最近样本。AI 结果需要人工复验，不会自动写入已验证信号。", 12, MUTED), margins(-1, -2, 0, 0, 0, 10));
+        aiLiveStatus = text("去配置页保存 AI 接口后，开启自动跟踪。", 12, MUTED);
+        aiLiveStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        liveAiCard.addView(aiLiveStatus, margins(-1, -2, 0, 0, 0, 6));
+        aiLiveResult = text("尚未生成分析结果。", 13, INK);
+        aiLiveResult.setPadding(dp(12), dp(12), dp(12), dp(12));
+        aiLiveResult.setBackground(round(BG, 12));
+        liveAiCard.addView(aiLiveResult, margins(-1, -2, 0, 0, 0, 10));
+        Button runAi = button("立即分析当前 ID", true);
+        runAi.setOnClickListener(v -> analyzeCurrentFrame());
+        liveAiCard.addView(runAi);
+        collectPage.addView(liveAiCard, margins(-1, -2, 0, 0, 0, 14));
         root.addView(collectPage);
 
         LinearLayout profileCard = card(SURFACE, 20);
@@ -271,6 +314,64 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         TextView configHint = text("配置会保存在手机本地。导出 JSON 可用于备份或迁移。", 12, MUTED);
         configHint.setPadding(dp(4), dp(4), dp(4), dp(4));
         configPage.addView(configHint);
+        LinearLayout aiCard = card(SURFACE, 20);
+        aiCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        aiCard.addView(eyebrow("AI 工作台"));
+        aiCard.addView(text("实时跟踪解析", 19, INK), margins(-1, -2, 0, 0, 0, 4));
+        aiCard.addView(text("连接适配器后，AI 会按节流后的最新样本给出观察、假设和下一步验证。支持 OpenAI 兼容接口和本地网关。", 12, MUTED), margins(-1, -2, 0, 0, 0, 12));
+        aiEnabledCheck = new CheckBox(this);
+        aiEnabledCheck.setText("监听时自动发送报文快照给 AI");
+        aiEnabledCheck.setTextSize(14);
+        aiEnabledCheck.setTextColor(INK);
+        aiEnabledCheck.setChecked(getPreferences(MODE_PRIVATE).getBoolean("ai_enabled", false));
+        aiEnabledCheck.setOnCheckedChangeListener((button, checked) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("ai_enabled", checked).apply();
+            if (!checked) {
+                cancelAiAnalyzer();
+                setAiStatus("AI 已暂停。开启开关后继续跟踪。", false);
+            } else {
+                setAiStatus("AI 已启用，等待当前 ID 的下一批样本。", false);
+            }
+        });
+        aiCard.addView(aiEnabledCheck, new LinearLayout.LayoutParams(-1, dp(48)));
+        aiBaseUrlEdit = edit("例如 https://api.openai.com/v1", aiConfig.baseUrl);
+        aiBaseUrlEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        aiCard.addView(fieldBlock("Base URL", aiBaseUrlEdit), margins(-1, -2, 0, 0, 0, 10));
+        aiKeyEdit = edit(aiConfig.apiKey.isEmpty() ? "留空表示网关不需要密钥" : "已保存密钥，留空表示保持不变", "");
+        aiKeyEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        aiCard.addView(fieldBlock("API Key（仅保存在本机）", aiKeyEdit), margins(-1, -2, 0, 0, 0, 10));
+        aiModelEdit = edit("例如 gpt-4o-mini / qwen-plus", aiConfig.model);
+        aiModelEdit.setInputType(InputType.TYPE_CLASS_TEXT);
+        aiCard.addView(fieldBlock("模型型号", aiModelEdit), margins(-1, -2, 0, 0, 0, 10));
+        aiExtraEdit = edit("例如 {\"temperature\":0.2,\"max_tokens\":500}", aiConfig.extraJson);
+        aiExtraEdit.setSingleLine(false);
+        aiExtraEdit.setMinLines(3);
+        aiExtraEdit.setGravity(Gravity.TOP);
+        aiCard.addView(fieldBlock("额外模型配置（JSON 对象）", aiExtraEdit), margins(-1, -2, 0, 0, 0, 10));
+        LinearLayout aiButtons = row();
+        Button saveAi = button("保存 AI 配置", true);
+        saveAi.setOnClickListener(v -> saveAiConfig());
+        Button testAi = button("测试请求", false);
+        testAi.setOnClickListener(v -> testAiRequest());
+        Button clearAiKey = button("清除密钥", false);
+        clearAiKey.setOnClickListener(v -> {
+            aiConfig.apiKey = "";
+            aiKeyEdit.setText("");
+            aiConfig.save(this);
+            setAiStatus("已清除本机保存的 API Key。", false);
+        });
+        aiButtons.addView(saveAi, weightWith(8));
+        aiButtons.addView(testAi, weightWith(8));
+        aiButtons.addView(clearAiKey, weightWith(0));
+        aiCard.addView(aiButtons, margins(-1, -2, 0, 0, 0, 10));
+        aiStatus = text("尚未启动 AI。保存配置后可测试连接。", 12, MUTED);
+        aiStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        aiCard.addView(aiStatus, margins(-1, -2, 0, 0, 0, 6));
+        aiResult = text("AI 分析结果会显示在这里。", 13, INK);
+        aiResult.setPadding(dp(12), dp(12), dp(12), dp(12));
+        aiResult.setBackground(round(BG, 12));
+        aiCard.addView(aiResult);
+        configPage.addView(aiCard, margins(-1, -2, 0, 0, 0, 14));
         root.addView(configPage);
 
         LinearLayout editorCard = card(SURFACE, 20);
@@ -424,6 +525,8 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
             if (bleSession != null) bleSession.stop();
             session = null;
             bleSession = null;
+            cancelAiAnalyzer();
+            setAiStatus("监听已停止，AI 跟踪已取消。", false);
             connectButton.setText("开始监听");
             connectButton.setBackground(round(TEAL, 14));
             return;
@@ -452,6 +555,10 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         if (currentFrameId.isEmpty()) {
             currentFrameId = frame.id;
         }
+        if (aiEnabledCheck != null && aiEnabledCheck.isChecked() && frame.id.equalsIgnoreCase(currentFrameId)) {
+            ensureAiAnalyzer();
+            if (aiAnalyzer != null) aiAnalyzer.offer(aiSnapshot());
+        }
         if (!frameRefreshScheduled) {
             frameRefreshScheduled = true;
             mainHandler.postDelayed(() -> {
@@ -468,6 +575,8 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         connectButton.setBackground(round(TEAL, 14));
         session = null;
         bleSession = null;
+        cancelAiAnalyzer();
+        setAiStatus("连接已停止，AI 跟踪已取消。", true);
     }
 
     private void refreshFrameRows() {
@@ -486,6 +595,10 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         if (selectedFrameLabel != null) {
             String sample = seen == null ? "等待样本" : seen.count + " 帧 · " + seen.last.hex();
             selectedFrameLabel.setText("0x" + currentFrameId + "   ·   " + sample);
+        }
+        if (aiLiveStatus != null && (aiAnalyzer == null || aiEnabledCheck == null || !aiEnabledCheck.isChecked())) {
+            aiLiveStatus.setText("当前跟踪 0x" + currentFrameId + "。开启 AI 后按 12 秒节流分析。");
+            aiLiveStatus.setTextColor(MUTED);
         }
         if (frameAdapter != null) frameAdapter.notifyDataSetChanged();
         busEdit.setText(frame == null ? "HS-CAN" : frame.bus);
@@ -679,6 +792,118 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         status.setText(message);
         status.setTextColor(error ? ERROR : TEAL_DARK);
     }
+
+    private void saveAiConfig() {
+        if (aiBaseUrlEdit == null) return;
+        aiConfig.baseUrl = value(aiBaseUrlEdit);
+        String enteredKey = value(aiKeyEdit);
+        if (!enteredKey.isEmpty()) aiConfig.apiKey = enteredKey;
+        aiConfig.model = value(aiModelEdit);
+        aiConfig.extraJson = value(aiExtraEdit);
+        String error = aiConfig.validationError();
+        if (!error.isEmpty()) {
+            setAiStatus(error, true);
+            toast(error);
+            return;
+        }
+        aiConfig.save(this);
+        getPreferences(MODE_PRIVATE).edit().putBoolean("ai_enabled", aiEnabledCheck.isChecked()).apply();
+        if (aiAnalyzer != null) { aiAnalyzer.close(); aiAnalyzer = null; }
+        setAiStatus("AI 配置已保存。监听报文后将按 12 秒节流策略自动分析。\n" + aiConfig.normalizedBaseUrl(), false);
+        toast("AI 配置已保存");
+    }
+
+    private void testAiRequest() {
+        saveAiConfig();
+        if (!aiConfig.validationError().isEmpty()) return;
+        ensureAiAnalyzer();
+        if (aiAnalyzer != null) {
+            aiAnalyzer.offer("这是一次连接测试。请回复：AI 接口已连通，并用一句话说明你会如何分析 CAN 报文。\n\n当前应用：CAN Signal Lab");
+        }
+    }
+
+    private void ensureAiAnalyzer() {
+        if (aiAnalyzer != null) return;
+        String error = aiConfig.validationError();
+        if (!error.isEmpty()) {
+            setAiStatus(error, true);
+            return;
+        }
+        aiAnalyzer = new AiAnalyzer(aiConfig, new AiAnalyzer.Listener() {
+            @Override public void onResult(String result) {
+                if (aiResult != null) aiResult.setText(result);
+                if (aiLiveResult != null) aiLiveResult.setText(result);
+                setAiStatus("AI 已更新当前 ID 的未验证候选", false);
+            }
+            @Override public void onStatus(String message) {
+                setAiStatus(message, false);
+            }
+            @Override public void onError(String message) {
+                setAiStatus("AI 请求失败：" + message, true);
+            }
+        });
+    }
+
+    private void cancelAiAnalyzer() {
+        if (aiAnalyzer != null) {
+            aiAnalyzer.close();
+            aiAnalyzer = null;
+        }
+    }
+
+    private void analyzeCurrentFrame() {
+        if (currentFrameId.isEmpty() || !discovered.containsKey(currentFrameId)) {
+            toast("请先从实时帧列表选择一个 CAN ID");
+            return;
+        }
+        String error = aiConfig.validationError();
+        if (!error.isEmpty()) {
+            setAiStatus(error + "。请先到配置页保存。", true);
+            showPage(1);
+            return;
+        }
+        ensureAiAnalyzer();
+        if (aiAnalyzer != null) aiAnalyzer.offer(aiSnapshot());
+    }
+
+    private void setAiStatus(String message, boolean error) {
+        if (aiStatus != null) {
+            aiStatus.setText(message);
+            aiStatus.setTextColor(error ? ERROR : TEAL_DARK);
+        }
+        if (aiLiveStatus != null) {
+            aiLiveStatus.setText(message);
+            aiLiveStatus.setTextColor(error ? ERROR : TEAL_DARK);
+        }
+    }
+
+    private String aiSnapshot() {
+        StringBuilder context = new StringBuilder();
+        ProfileStore.EngineProfile profile = selectedProfile();
+        context.append("发动机配置：").append(profile == null ? "未选择" : profile.label()).append('\n');
+        FrameAccumulator item = discovered.get(currentFrameId);
+        context.append("当前 CAN ID：0x").append(currentFrameId).append('\n');
+        if (item == null || item.last == null) return context.append("暂无样本。\n").toString();
+        context.append("样本数：").append(item.count).append("，估计频率：").append(item.frequency())
+                .append("，变化掩码：0x").append(String.format(Locale.US, "%02X", item.changedMask & 0xFF)).append('\n');
+        context.append("最近样本（relative_ms, hex）：\n");
+        ArrayList<CanFrame> samples = item.sampleWindow(16);
+        long firstTime = samples.isEmpty() ? item.last.time : samples.get(0).time;
+        for (CanFrame sample : samples) {
+            context.append(Math.max(0, sample.time - firstTime)).append(", ").append(sample.hex()).append('\n');
+        }
+        if (profile != null) {
+            context.append("已保存的报文含义和信号：\n");
+            ProfileStore.FrameDef frame = findFrame(profile, currentFrameId);
+            if (frame != null) {
+                context.append("0x").append(frame.id).append(" ").append(frame.meaning).append(" length=").append(frame.length).append('\n');
+                for (ProfileStore.SignalDef signal : frame.signals) {
+                    context.append("  - ").append(signal.name).append(" ").append(signal.meaning).append(" ").append(signal.algorithm()).append('\n');
+                }
+            }
+        }
+        return context.toString();
+    }
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
     private String deviceName(BluetoothDevice d) { try { return d.getName() == null ? "未命名 ELM327" : d.getName(); } catch (SecurityException ex) { return "蓝牙设备"; } }
     private String value(EditText field) { return field.getText().toString().trim(); }
@@ -807,6 +1032,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     @Override protected void onDestroy() {
         stopBleScan();
         mainHandler.removeCallbacksAndMessages(null);
+        cancelAiAnalyzer();
         if (session != null) session.stop();
         if (bleSession != null) bleSession.stop();
         super.onDestroy();
@@ -839,6 +1065,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
 
     private static final class FrameAccumulator {
         final String id; int count; long lastTime; long period; CanFrame last; int changedMask;
+        final ArrayDeque<CanFrame> history = new ArrayDeque<>();
         FrameAccumulator(CanFrame frame) { id = frame.id; add(frame); }
         void add(CanFrame frame) {
             if (last != null) {
@@ -847,6 +1074,15 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
                 for (int i = 0; i < length; i++) changedMask |= (last.data[i] ^ frame.data[i]) & 0xFF;
             }
             last = frame; lastTime = frame.time; count++;
+            history.addLast(frame);
+            while (history.size() > 64) history.removeFirst();
+        }
+        ArrayList<CanFrame> sampleWindow(int max) {
+            ArrayList<CanFrame> values = new ArrayList<>(history);
+            if (values.size() <= max) return values;
+            ArrayList<CanFrame> sampled = new ArrayList<>();
+            for (int i = 0; i < max; i++) sampled.add(values.get(i * (values.size() - 1) / (max - 1)));
+            return sampled;
         }
         String frequency() { return period == 0 ? "等待频率" : String.format(Locale.US, "%.1f Hz", 1000.0 / Math.max(1, period)); }
         String label() { return "0x" + id + " · " + count + "帧 · " + frequency() + " · " + last.hex(); }
