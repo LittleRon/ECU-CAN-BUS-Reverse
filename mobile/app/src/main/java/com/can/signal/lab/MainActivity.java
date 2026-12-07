@@ -95,6 +95,7 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
     private LinearLayout collectPage;
     private LinearLayout configPage;
     private LinearLayout signalPage;
+    private ScrollView contentScroll;
     private TextView selectedFrameLabel;
     private Elm327Session session;
     private BleElm327Session bleSession;
@@ -120,12 +121,17 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         getWindow().setNavigationBarColor(INK);
         getWindow().getDecorView().setSystemUiVisibility(0);
 
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(BG);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(32));
+        root.setPadding(dp(16), dp(14), dp(16), dp(24));
+        contentScroll = scroll;
         scroll.addView(root);
 
         LinearLayout hero = card(INK, 24);
@@ -158,20 +164,6 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         statusRow.addView(status, weight());
         statusCard.addView(statusRow);
         root.addView(statusCard, margins(-1, -2, 0, 0, 0, 16));
-
-        LinearLayout nav = row();
-        nav.setPadding(dp(4), dp(4), dp(4), dp(4));
-        nav.setBackground(round(SURFACE_ALT, 16));
-        collectTab = segmentButton("采集", true);
-        configTab = segmentButton("配置", false);
-        signalTab = segmentButton("信号", false);
-        collectTab.setOnClickListener(v -> showPage(0));
-        configTab.setOnClickListener(v -> showPage(1));
-        signalTab.setOnClickListener(v -> showPage(2));
-        nav.addView(collectTab, weight());
-        nav.addView(configTab, weight());
-        nav.addView(signalTab, weight());
-        root.addView(nav, margins(-1, -2, 0, 0, 0, 16));
 
         collectPage = new LinearLayout(this);
         collectPage.setOrientation(LinearLayout.VERTICAL);
@@ -414,7 +406,41 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         signalPage.addView(signalHint);
         root.addView(signalPage);
 
-        setContentView(scroll);
+        LinearLayout bottomNav = row();
+        bottomNav.setPadding(dp(8), dp(6), dp(8), dp(10));
+        bottomNav.setBackground(round(SURFACE, 0));
+        bottomNav.setElevation(dp(8));
+        bottomNav.setContentDescription("主导航");
+        collectTab = bottomTab("采集", true);
+        signalTab = bottomTab("信号", false);
+        configTab = bottomTab("配置", false);
+        collectTab.setOnClickListener(v -> showPage(0));
+        signalTab.setOnClickListener(v -> showPage(2));
+        configTab.setOnClickListener(v -> showPage(1));
+        bottomNav.addView(collectTab, weightWith(4));
+        bottomNav.addView(signalTab, weightWith(4));
+        bottomNav.addView(configTab, weightWith(4));
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        shell.addView(bottomNav, new LinearLayout.LayoutParams(-1, dp(72)));
+        shell.setOnApplyWindowInsetsListener((view, insets) -> {
+            int topInset;
+            int bottomInset;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets systemBars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+                topInset = systemBars.top;
+                bottomInset = systemBars.bottom;
+            } else {
+                topInset = insets.getSystemWindowInsetTop();
+                bottomInset = insets.getSystemWindowInsetBottom();
+            }
+            root.setPadding(dp(16), dp(14) + topInset, dp(16), dp(24));
+            ViewGroup.LayoutParams navParams = bottomNav.getLayoutParams();
+            navParams.height = dp(72) + bottomInset;
+            bottomNav.setLayoutParams(navParams);
+            bottomNav.setPadding(dp(8), dp(6), dp(8), dp(10) + bottomInset);
+            return insets;
+        });
+        setContentView(shell);
         updateProfileAdapter();
         showPage(0);
     }
@@ -961,6 +987,17 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         b.setMinimumHeight(dp(42));
         return b;
     }
+    private Button bottomTab(String label, boolean selected) {
+        Button b = button(label, false);
+        b.setTextSize(13);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(56));
+        b.setMinimumHeight(dp(56));
+        b.setContentDescription(label + "页");
+        b.setSelected(selected);
+        styleTab(b, selected);
+        return b;
+    }
     private LinearLayout row() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1022,11 +1059,13 @@ public final class MainActivity extends Activity implements Elm327Session.Listen
         styleTab(collectTab, page == 0);
         styleTab(configTab, page == 1);
         styleTab(signalTab, page == 2);
+        if (contentScroll != null) contentScroll.post(() -> contentScroll.scrollTo(0, 0));
     }
     private void styleTab(Button tab, boolean selected) {
         if (tab == null) return;
+        tab.setSelected(selected);
         tab.setTextColor(selected ? TEAL_DARK : MUTED);
-        tab.setBackground(round(selected ? SURFACE : Color.TRANSPARENT, 12));
+        tab.setBackground(round(selected ? SURFACE_ALT : Color.TRANSPARENT, 12));
     }
 
     @Override protected void onDestroy() {
